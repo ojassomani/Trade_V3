@@ -1,0 +1,2 @@
+SYMBOL,SERIES,DATE1_prev,DATE1_today,AVG_PRICE_prev,AVG_PRICE_today,EMA_10Days_prev,EMA_10Days_today,Trigger_10Days_prev,Trigger_10Days_today,EMA_25Days_prev,EMA_25Days_today,Trigger_25Days_prev,Trigger_25Days_today,EMA_50Days_prev,EMA_50Days_today,Trigger_50Days_prev,Trigger_50Days_today,EMA_100Days_prev,EMA_100Days_today,Trigger_100Days_prev,Trigger_100Days_today
+EXPLEOSOL,EQ,2024-01-29 00:00:00,2024-01-30 00:00:00,1411.67,1388.33,1403.4221531633596,1402.3397205580727,buy,sell,,,,,,,,,,,,

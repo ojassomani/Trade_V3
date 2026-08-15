@@ -1,0 +1,2 @@
+SYMBOL,SERIES,DATE1_prev,DATE1_today,AVG_PRICE_prev,AVG_PRICE_today,EMA_10Days_prev,EMA_10Days_today,Trigger_10Days_prev,Trigger_10Days_today,EMA_25Days_prev,EMA_25Days_today,Trigger_25Days_prev,Trigger_25Days_today,EMA_50Days_prev,EMA_50Days_today,Trigger_50Days_prev,Trigger_50Days_today,EMA_100Days_prev,EMA_100Days_today,Trigger_100Days_prev,Trigger_100Days_today
+RAIN,EQ,2024-05-21 00:00:00,2024-05-22 00:00:00,171.15,172.63,167.023083178589,166.52547366159075,buy,buy,172.34418497662645,172.32269444144717,sell,buy,178.3951827408123,177.9705667191624,sell,sell,,,,

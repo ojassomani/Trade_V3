@@ -1,0 +1,12 @@
+Watching for file changes with StatReloader
+[15/Aug/2026 21:06:53] "GET /api/files/dashboards/combined/ HTTP/1.1" 200 1854677
+Not Found: /api/files/dashboards/trigger-changes/10/
+[15/Aug/2026 21:06:55] "GET /api/files/dashboards/trigger-changes/10/?date=2026-08-15 HTTP/1.1" 404 78
+[15/Aug/2026 21:06:55] "GET /api/files/dashboards/available-dates/ HTTP/1.1" 200 8288
+[15/Aug/2026 21:06:55] "GET /api/files/dashboards/available-symbols/ HTTP/1.1" 200 34028
+[15/Aug/2026 21:06:56] "GET /api/files/dashboards/combined/ HTTP/1.1" 200 1854677
+[15/Aug/2026 21:06:57] "GET /api/files/dashboards/combined/ HTTP/1.1" 200 1854677
+Internal Server Error: /api/files/dashboards/etf/trigger-only/
+[15/Aug/2026 21:07:10] "GET /api/files/dashboards/etf/trigger-only/ HTTP/1.1" 500 93
+[15/Aug/2026 21:07:10] "GET /api/files/dashboards/etf/ HTTP/1.1" 200 62151
+[15/Aug/2026 21:08:28] "GET /api/files/dashboards/combined/ HTTP/1.1" 200 1854677

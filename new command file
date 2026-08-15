@@ -1,0 +1,19 @@
+# Development Commands for Trade_V1 Project
+
+## Start Both Frontend and Backend Together
+./start_dev.sh
+
+## Alternative Commands:
+
+# Start Backend Only
+cd Backend && python3 manage.py runserver
+
+# Start Frontend Only  
+cd Frontend/Test1 && npm run dev
+
+# Install Dependencies
+cd Frontend/Test1 && npm install
+
+# Kill processes on ports (if needed)
+lsof -ti:8000 | xargs kill -9
+lsof -ti:8081 | xargs kill -9

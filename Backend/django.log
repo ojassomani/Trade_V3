@@ -1,0 +1,6 @@
+Watching for file changes with StatReloader
+[25/Aug/2025 12:29:29] "GET /api/files/export-trigger/10/ HTTP/1.1" 200 95252
+[25/Aug/2025 12:29:41] "GET /api/files/export-trigger/10/ HTTP/1.1" 200 95252
+[25/Aug/2025 12:29:41] "GET /api/files/export-trigger/25/ HTTP/1.1" 200 54698
+[25/Aug/2025 12:29:41] "GET /api/files/export-trigger/50/ HTTP/1.1" 200 31814
+[25/Aug/2025 12:29:41] "GET /api/files/export-trigger/100/ HTTP/1.1" 200 23831

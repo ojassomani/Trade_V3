@@ -1,0 +1,4 @@
+SYMBOL,SERIES,DATE1_prev,DATE1_today,AVG_PRICE_prev,AVG_PRICE_today,EMA_10Days_prev,EMA_10Days_today,Trigger_10Days_prev,Trigger_10Days_today,EMA_25Days_prev,EMA_25Days_today,Trigger_25Days_prev,Trigger_25Days_today,EMA_50Days_prev,EMA_50Days_today,Trigger_50Days_prev,Trigger_50Days_today,EMA_100Days_prev,EMA_100Days_today,Trigger_100Days_prev,Trigger_100Days_today
+CMSINFO,EQ,2024-01-23 00:00:00,2024-01-24 00:00:00,372.45,378.55,374.6689918689935,374.57296929873866,sell,buy,,,,,,,,,,,,
+DRREDDY,EQ,2024-01-23 00:00:00,2024-01-24 00:00:00,5691.38,5847.52,5739.745889707368,5737.283511895681,sell,buy,,,,,,,,,,,,
+COLPAL,EQ,2024-01-23 00:00:00,2024-01-24 00:00:00,2481.92,2470.73,2470.2582490311524,2471.7832489489,buy,sell,,,,,,,,,,,,

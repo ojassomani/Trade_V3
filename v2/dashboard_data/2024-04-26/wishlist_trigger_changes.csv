@@ -1,0 +1,2 @@
+SYMBOL,SERIES,DATE1_prev,DATE1_today,AVG_PRICE_prev,AVG_PRICE_today,EMA_10Days_prev,EMA_10Days_today,Trigger_10Days_prev,Trigger_10Days_today,EMA_25Days_prev,EMA_25Days_today,Trigger_25Days_prev,Trigger_25Days_today,EMA_50Days_prev,EMA_50Days_today,Trigger_50Days_prev,Trigger_50Days_today,EMA_100Days_prev,EMA_100Days_today,Trigger_100Days_prev,Trigger_100Days_today
+DRREDDY,EQ,2024-04-25 00:00:00,2024-04-26 00:00:00,6143.92,6255.14,6095.561846829722,6090.13704421868,buy,buy,6201.802523346126,6194.692167004955,sell,buy,6156.764561874557,6159.5975642344065,sell,buy,,,,

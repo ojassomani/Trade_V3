@@ -1,0 +1,1189 @@
+"""
+Stock Market Data Processing Pipeline v2.0
+Optimized version with modular structure and efficient data processing.
+Run this script from the v2 folder.
+"""
+
+import numpy as np
+import pandas as pd
+import os
+import glob
+from datetime import datetime
+from pathlib import Path
+import shutil
+
+
+# ============================================================
+# CONFIGURATION
+# ============================================================
+
+# Get the directory where this script is located
+SCRIPT_DIR = Path(__file__).parent.resolve()
+
+# All paths are relative to the script directory
+CONFIG = {
+    'file_folder': SCRIPT_DIR / 'File',
+    'combined_data_folder': SCRIPT_DIR / 'Combined Data',
+    'individual_stock_folder': SCRIPT_DIR / 'Individual Stock Data',
+    'processed_data_folder': SCRIPT_DIR / 'ProcessedData',
+    'dashboard_folder': SCRIPT_DIR / 'dashboard_data',
+    'all_market_folder': SCRIPT_DIR / 'All Market',
+    'all_market_processed_folder': SCRIPT_DIR / 'All Market Processed',
+    'nifty_folder': SCRIPT_DIR / 'NIFTY',
+    'wishlist_file': SCRIPT_DIR / 'wishlist_symbols.txt',
+}
+
+# EMA alpha values for different periods
+EMA_ALPHAS = {10: 0.18, 25: 0.08, 50: 0.04, 100: 0.02}
+
+
+# ============================================================
+# HELPER FUNCTIONS
+# ============================================================
+
+def ensure_directories():
+    """Create all necessary directories."""
+    for key, path in CONFIG.items():
+        if key.endswith('_folder'):
+            path.mkdir(parents=True, exist_ok=True)
+
+
+def get_csv_files(folder_path):
+    """Get all CSV files from folder recursively."""
+    return list(Path(folder_path).rglob('*.csv'))
+
+
+def clean_dataframe(df):
+    """Clean and standardize DataFrame columns."""
+    df.columns = df.columns.str.strip()
+    return df
+
+
+# ============================================================
+# STEP 1: COMBINE RAW CSV FILES
+# ============================================================
+
+def combine_raw_files():
+    """Combine all raw CSV files from the File folder."""
+    print("\n" + "="*60)
+    print("STEP 1: Combining Raw CSV Files")
+    print("="*60)
+    
+    folder_path = CONFIG['file_folder']
+    if not folder_path.exists():
+        print(f"❌ File folder '{folder_path}' not found")
+        return None
+    
+    csv_files = list(folder_path.glob('*.csv'))
+    if not csv_files:
+        print("❌ No CSV files found")
+        return None
+    
+    print(f"Found {len(csv_files)} CSV files to process...")
+    
+    # Read and combine CSV files
+    df_list = []
+    for f in csv_files:
+        df = pd.read_csv(f)
+        df = clean_dataframe(df)
+        if 'DATE1' in df.columns and 'SYMBOL' in df.columns:
+            df_list.append(df)
+    
+    if not df_list:
+        print("❌ No valid CSV files with DATE1 and SYMBOL columns")
+        return None
+    
+    combined_df = pd.concat(df_list, ignore_index=True)
+    
+    # Process and clean data
+    combined_df['DATE1'] = pd.to_datetime(combined_df['DATE1'])
+    combined_df = combined_df.sort_values(by=['SYMBOL', 'DATE1'], ascending=[True, True])
+    combined_df.reset_index(drop=True, inplace=True)
+    
+    # Fill missing DELIV_QTY values
+    combined_df['DELIV_QTY'] = combined_df.apply(
+        lambda row: row['TTL_TRD_QNTY'] if (str(row['DELIV_QTY']).strip() == '-' or pd.isna(row['DELIV_QTY'])) else row['DELIV_QTY'],
+        axis=1
+    )
+    
+    # Filter series and calculate DELIV_VOL
+    combined_df['SERIES'] = combined_df['SERIES'].astype(str).str.strip().str.upper()
+    combined_df = combined_df[combined_df['SERIES'].isin(['EQ', 'BE'])]
+    combined_df['DELIV_VOL'] = (pd.to_numeric(combined_df['DELIV_QTY'], errors='coerce') * combined_df['AVG_PRICE']).round(0)
+    
+    # Remove duplicates and NaN values
+    combined_df = combined_df.drop_duplicates(subset=['SYMBOL', 'DATE1'], keep='last')
+    combined_df = combined_df.dropna(subset=['SYMBOL', 'DATE1'])
+    
+    print(f"✅ Combined {len(csv_files)} files into {len(combined_df)} rows")
+    return combined_df
+
+
+def save_combined_data(combined_df):
+    """Save combined data in chunks."""
+    if combined_df is None or combined_df.empty:
+        return
+    
+    output_folder = CONFIG['combined_data_folder']
+    output_folder.mkdir(parents=True, exist_ok=True)
+    
+    max_rows_per_file = 1_000_000
+    num_files = (len(combined_df) // max_rows_per_file) + (1 if len(combined_df) % max_rows_per_file else 0)
+    
+    for i in range(num_files):
+        start_row = i * max_rows_per_file
+        end_row = start_row + max_rows_per_file
+        chunk = combined_df.iloc[start_row:end_row]
+        output_path = output_folder / f'df_sorted_part{i+1}.csv'
+        chunk.to_csv(output_path, index=False)
+        print(f"  Saved: {output_path}")
+    
+    print(f"✅ Combined data saved to '{output_folder}'")
+
+
+# ============================================================
+# STEP 2: CREATE INDIVIDUAL STOCK FILES
+# ============================================================
+
+def create_individual_stock_files(combined_df):
+    """Create individual stock CSV files."""
+    print("\n" + "="*60)
+    print("STEP 2: Creating Individual Stock Files")
+    print("="*60)
+    
+    if combined_df is None or combined_df.empty:
+        print("❌ No data to process")
+        return
+    
+    output_folder = CONFIG['individual_stock_folder']
+    output_folder.mkdir(parents=True, exist_ok=True)
+    
+    symbols = combined_df['SYMBOL'].unique()
+    for symbol in symbols:
+        csv_path = output_folder / f"{symbol}.csv"
+        group = combined_df[combined_df['SYMBOL'] == symbol]
+        group.to_csv(csv_path, index=False)
+    
+    print(f"✅ Created {len(symbols)} individual stock files in '{output_folder}'")
+
+
+# ============================================================
+# STEP 3: PROCESS DATA WITH EMA AND TRIGGERS
+# ============================================================
+
+def calculate_weighted_avg(df):
+    """Calculate weighted averages for different day periods."""
+    for days in [10, 25, 50, 100]:
+        df[f'Weighted_Avg_{days}Days'] = (
+            df['DELIV_VOL'].rolling(days).sum() / df['DELIV_QTY'].rolling(days).sum()
+        )
+    return df
+
+
+def calculate_ema(df, days, weighted_col, ema_col):
+    """Calculate EMA for specified days."""
+    alpha = EMA_ALPHAS.get(days, 2 / (days + 1))
+    ema_values = [np.nan] * len(df)
+    
+    if days - 1 < len(df):
+        ema_values[days - 1] = df[weighted_col].iloc[days - 1]
+        
+        for i in range(days, len(df)):
+            current_val = df[weighted_col].iloc[i]
+            previous_ema = ema_values[i - 1]
+            if pd.notna(current_val) and pd.notna(previous_ema):
+                ema_values[i] = previous_ema * (1 - alpha) + current_val * alpha
+    
+    df[ema_col] = ema_values
+    return df
+
+
+def calculate_triggers(df, days, ema_col, compare_col):
+    """Calculate buy/sell triggers."""
+    trig_values = [np.nan] * len(df)
+    
+    for i in range(days, len(df)):
+        ema_val = df[ema_col].iloc[i]
+        compare_val = df[compare_col].iloc[i]
+        if pd.notna(ema_val) and pd.notna(compare_val):
+            trig_values[i] = "sell" if ema_val > compare_val else "buy"
+    
+    df[f'Trigger_{days}Days'] = trig_values
+    return df
+
+
+def process_single_csv(csv_path):
+    """Process a single CSV file with all calculations."""
+    df = pd.read_csv(csv_path)
+    
+    df['DATE1'] = pd.to_datetime(df['DATE1'], errors='coerce')
+    df['DELIV_QTY'] = pd.to_numeric(df['DELIV_QTY'], errors='coerce')
+    df['AVG_PRICE'] = pd.to_numeric(df['AVG_PRICE'], errors='coerce')
+    df['TTL_TRD_QNTY'] = pd.to_numeric(df.get('TTL_TRD_QNTY'), errors='coerce')
+    df['DELIV_QTY'] = df['DELIV_QTY'].fillna(df['TTL_TRD_QNTY'])
+    
+    if 'DELIV_VOL' not in df.columns:
+        df['DELIV_VOL'] = (df['DELIV_QTY'] * df['AVG_PRICE']).round(0)
+    
+    # Calculate weighted averages
+    df = calculate_weighted_avg(df)
+    
+    # Calculate EMA for all periods
+    for days in [10, 25, 50, 100]:
+        df = calculate_ema(df, days, f'Weighted_Avg_{days}Days', f'EMA_{days}Days')
+        df = calculate_triggers(df, days, f'EMA_{days}Days', 'AVG_PRICE')
+    
+    return df
+
+
+def process_all_stocks():
+    """Process all individual stock files."""
+    print("\n" + "="*60)
+    print("STEP 3: Processing Stock Data (EMA & Triggers)")
+    print("="*60)
+    
+    input_folder = CONFIG['individual_stock_folder']
+    output_folder = CONFIG['processed_data_folder']
+    output_folder.mkdir(parents=True, exist_ok=True)
+    
+    csv_files = list(input_folder.glob('*.csv'))
+    processed_count = 0
+    
+    for csv_path in csv_files:
+        try:
+            df = process_single_csv(csv_path)
+            output_path = output_folder / csv_path.name
+            df.to_csv(output_path, index=False)
+            processed_count += 1
+        except Exception as e:
+            print(f"  ⚠️ Error processing {csv_path.name}: {e}")
+    
+    print(f"✅ Processed {processed_count}/{len(csv_files)} stock files to '{output_folder}'")
+    return processed_count
+
+
+# ============================================================
+# STEP 4: CREATE TRIGGER DASHBOARD
+# ============================================================
+
+def create_trigger_dashboard():
+    """Create dashboard with trigger changes."""
+    print("\n" + "="*60)
+    print("STEP 4: Creating Trigger Dashboard")
+    print("="*60)
+    
+    input_folder = CONFIG['processed_data_folder']
+    output_folder = CONFIG['dashboard_folder']
+    today_str = datetime.today().strftime('%Y-%m-%d')
+    date_folder = output_folder / today_str
+    date_folder.mkdir(parents=True, exist_ok=True)
+    
+    triggers = [
+        ('Trigger_10Days', 'EMA_10Days'),
+        ('Trigger_25Days', 'EMA_25Days'),
+        ('Trigger_50Days', 'EMA_50Days'),
+        ('Trigger_100Days', 'EMA_100Days')
+    ]
+    results = {trigger: [] for trigger, _ in triggers}
+    
+    csv_files = list(input_folder.glob('*.csv'))
+    
+    for csv_path in csv_files:
+        try:
+            df = pd.read_csv(csv_path)
+            df.columns = [col.upper() for col in df.columns]
+            
+            if len(df) < 2:
+                continue
+            
+            # Detect column names
+            price_col = next((col for col in ['CLOSE', 'CLOSE_PRICE', 'AVG_PRICE'] if col in df.columns), None)
+            volume_col = next((col for col in ['VOLUME', 'DELIV_VOL'] if col in df.columns), None)
+            
+            if price_col is None or volume_col is None:
+                continue
+            
+            last_day = df.iloc[-1]
+            second_last_day = df.iloc[-2]
+            
+            for trigger, ema_col in triggers:
+                trigger_col = trigger.upper()
+                ema_col_upper = ema_col.upper()
+                
+                if trigger_col not in df.columns or ema_col_upper not in df.columns:
+                    continue
+                
+                second_last_val = str(second_last_day[trigger_col]).strip().lower()
+                last_val = str(last_day[trigger_col]).strip().lower()
+                
+                # Check for trigger change
+                if (second_last_val == 'sell' and last_val == 'buy') or (second_last_val == 'buy' and last_val == 'sell'):
+                    change_price = last_day[price_col] - second_last_day[price_col]
+                    change_volume = last_day[volume_col] - second_last_day[volume_col]
+                    percentage_change = (change_price / second_last_day[price_col]) * 100
+                    
+                    results[trigger].append({
+                        'Symbol': last_day.get('SYMBOL', csv_path.stem),
+                        'Change_Price': change_price,
+                        'Change_Volume': change_volume,
+                        'EMA_XDays': last_day[ema_col_upper],
+                        'AVG_PRICE': last_day.get('AVG_PRICE', last_day.get(price_col)),
+                        'Percentage_Change_Price': percentage_change,
+                        'Trigger_Status': last_day[trigger_col],
+                    })
+        except Exception as e:
+            print(f"  ⚠️ Error processing {csv_path.name}: {e}")
+    
+    # Save trigger files
+    for trigger, data in results.items():
+        if data:
+            output_df = pd.DataFrame(data)
+            output_path = date_folder / f'{trigger}.csv'
+            output_df.to_csv(output_path, index=False)
+            print(f"  ✅ {trigger}: {len(data)} entries")
+    
+    print(f"✅ Trigger dashboard saved to '{date_folder}'")
+
+
+# ============================================================
+# STEP 5: CREATE COMBINED DASHBOARD
+# ============================================================
+
+def create_combined_dashboard(trigger_only=True):
+    """Create combined dashboard with all symbols."""
+    dashboard_type = "Trigger" if trigger_only else "Full"
+    print(f"\n" + "="*60)
+    print(f"STEP 5: Creating Combined Dashboard ({dashboard_type})")
+    print("="*60)
+    
+    input_folder = CONFIG['processed_data_folder']
+    output_folder = CONFIG['combined_dashboard_folder']
+    current_date = datetime.now().strftime('%Y-%m-%d')
+    date_folder = output_folder / current_date
+    date_folder.mkdir(parents=True, exist_ok=True)
+    
+    # Combine all processed files
+    csv_files = list(input_folder.glob('*.csv'))
+    all_dfs = []
+    
+    for csv_path in csv_files:
+        df = pd.read_csv(csv_path)
+        all_dfs.append(df)
+    
+    if not all_dfs:
+        print("❌ No processed files found")
+        return
+    
+    combined_df = pd.concat(all_dfs, ignore_index=True)
+    
+    # Create dashboard
+    dashboard_rows = []
+    trigger_ema_days = [10, 25, 50, 100]
+    
+    for symbol in combined_df['SYMBOL'].unique():
+        symbol_df = combined_df[combined_df['SYMBOL'] == symbol].sort_values(by='DATE1')
+        
+        if len(symbol_df) < 2:
+            continue
+        
+        prev_row = symbol_df.iloc[-2]
+        curr_row = symbol_df.iloc[-1]
+        
+        # Get AVG_PRICE column
+        avg_price_col = next(
+            (col for col in symbol_df.columns if col.replace(" ", "").upper() == "AVG_PRICE"),
+            None
+        )
+        if not avg_price_col:
+            continue
+        
+        # Check for trigger changes if trigger_only mode
+        if trigger_only:
+            trigger_changed = False
+            for days in trigger_ema_days:
+                if prev_row.get(f'Trigger_{days}Days') != curr_row.get(f'Trigger_{days}Days'):
+                    trigger_changed = True
+                    break
+            if not trigger_changed:
+                continue
+        
+        row = {
+            'SYMBOL': symbol,
+            'SERIES': curr_row.get('SERIES', ''),
+            'DATE1_prev': prev_row['DATE1'],
+            'DATE1_today': curr_row['DATE1'],
+            'AVG_PRICE_prev': prev_row[avg_price_col],
+            'AVG_PRICE_today': curr_row[avg_price_col],
+        }
+        
+        for days in trigger_ema_days:
+            row[f'EMA_{days}Days_prev'] = prev_row.get(f'EMA_{days}Days')
+            row[f'EMA_{days}Days_today'] = curr_row.get(f'EMA_{days}Days')
+            row[f'Trigger_{days}Days_prev'] = prev_row.get(f'Trigger_{days}Days')
+            row[f'Trigger_{days}Days_today'] = curr_row.get(f'Trigger_{days}Days')
+        
+        dashboard_rows.append(row)
+    
+    if dashboard_rows:
+        dashboard_df = pd.DataFrame(dashboard_rows)
+        filename = 'trigger_combined_dashboard.csv' if trigger_only else 'no_trigger_combined_dashboard.csv'
+        output_path = date_folder / filename
+        dashboard_df.to_csv(output_path, index=False)
+        print(f"✅ Saved {len(dashboard_rows)} symbols to '{output_path}'")
+    else:
+        print("❌ No symbols met the criteria")
+
+
+# ============================================================
+# STEP 6: WISHLIST FUNCTIONS
+# ============================================================
+
+def load_wishlist():
+    """Load wishlist symbols from file."""
+    wishlist_file = CONFIG['wishlist_file']
+    if wishlist_file.exists():
+        with open(wishlist_file, 'r') as f:
+            symbols = [line.strip().upper() for line in f.readlines() if line.strip()]
+        return symbols
+    return []
+
+
+def save_wishlist(symbols):
+    """Save wishlist symbols to file."""
+    wishlist_file = CONFIG['wishlist_file']
+    with open(wishlist_file, 'w') as f:
+        for symbol in symbols:
+            f.write(f"{symbol.upper()}\n")
+
+
+def get_all_available_symbols():
+    """Get list of all available symbols from processed data."""
+    processed_folder = CONFIG['processed_data_folder']
+    if not processed_folder.exists():
+        return []
+    return [f.stem.upper() for f in processed_folder.glob('*.csv')]
+
+
+def create_wishlist_dashboard():
+    """Create wishlist dashboard with processed data and trigger changes."""
+    wishlist_symbols = load_wishlist()
+    if not wishlist_symbols:
+        print("\n⚠️ No symbols in wishlist. Skipping wishlist dashboard.")
+        return
+    
+    print(f"\n" + "="*60)
+    print(f"Creating Wishlist Dashboard ({len(wishlist_symbols)} symbols)")
+    print("="*60)
+    
+    wishlist_folder = CONFIG['wishlist_dashboard_folder']
+    processed_folder = CONFIG['processed_data_folder']
+    current_date = datetime.now().strftime('%Y-%m-%d')
+    
+    # Create folder structure
+    combined_folder = wishlist_folder / 'Combined_Dashboard'
+    trigger_changes_folder = wishlist_folder / 'Trigger_Changes_Only'
+    combined_folder.mkdir(parents=True, exist_ok=True)
+    trigger_changes_folder.mkdir(parents=True, exist_ok=True)
+    
+    wishlist_data = []
+    trigger_change_data = []
+    symbols_found = []
+    
+    for symbol in wishlist_symbols:
+        processed_file = processed_folder / f'{symbol}.csv'
+        
+        if not processed_file.exists():
+            continue
+        
+        symbol_df = pd.read_csv(processed_file)
+        if len(symbol_df) < 2:
+            continue
+        
+        symbols_found.append(symbol)
+        prev_row = symbol_df.iloc[-2]
+        curr_row = symbol_df.iloc[-1]
+        
+        avg_price_col = 'AVG_PRICE' if 'AVG_PRICE' in symbol_df.columns else ' AVG_PRICE'
+        
+        row = {
+            'SYMBOL': symbol,
+            'DATE_prev': prev_row['DATE1'],
+            'DATE_today': curr_row['DATE1'],
+            'AVG_PRICE_prev': prev_row[avg_price_col],
+            'AVG_PRICE_today': curr_row[avg_price_col],
+        }
+        
+        trigger_changed = False
+        for days in [10, 25, 50, 100]:
+            row[f'EMA_{days}_prev'] = prev_row.get(f'EMA_{days}Days')
+            row[f'EMA_{days}_today'] = curr_row.get(f'EMA_{days}Days')
+            row[f'TRIGGER_{days}_prev'] = prev_row.get(f'Trigger_{days}Days')
+            row[f'TRIGGER_{days}_today'] = curr_row.get(f'Trigger_{days}Days')
+            
+            if prev_row.get(f'Trigger_{days}Days') != curr_row.get(f'Trigger_{days}Days'):
+                trigger_changed = True
+        
+        wishlist_data.append(row)
+        if trigger_changed:
+            trigger_change_data.append(row)
+    
+    # Save combined wishlist dashboard
+    if wishlist_data:
+        df = pd.DataFrame(wishlist_data)
+        df.to_csv(combined_folder / f'wishlist_dashboard_{current_date}.csv', index=False)
+        print(f"  ✅ Wishlist dashboard: {len(wishlist_data)} symbols")
+    
+    # Save trigger changes only
+    if trigger_change_data:
+        df = pd.DataFrame(trigger_change_data)
+        df.to_csv(trigger_changes_folder / f'Wishlist_Trigger_Changes_{current_date}.csv', index=False)
+        print(f"  ✅ Trigger changes: {len(trigger_change_data)} symbols")
+    
+    print(f"✅ Wishlist dashboard saved to '{wishlist_folder}'")
+
+
+# ============================================================
+# STEP 7: ETF DASHBOARD
+# ============================================================
+
+def create_etf_dashboard():
+    """Create ETF dashboard from processed data."""
+    print(f"\n" + "="*60)
+    print("Creating ETF Dashboard")
+    print("="*60)
+    
+    processed_folder = CONFIG['processed_data_folder']
+    etf_folder = CONFIG['etf_dashboard_folder']
+    current_date = datetime.now().strftime('%Y-%m-%d')
+    date_folder = etf_folder / current_date
+    date_folder.mkdir(parents=True, exist_ok=True)
+    
+    trigger_changes_folder = etf_folder / 'Trigger_Changes_Only'
+    trigger_changes_folder.mkdir(parents=True, exist_ok=True)
+    
+    etf_data = []
+    trigger_change_data = []
+    
+    for csv_path in processed_folder.glob('*.csv'):
+        if 'ETF' not in csv_path.stem.upper():
+            continue
+        
+        symbol_df = pd.read_csv(csv_path)
+        if len(symbol_df) < 2:
+            continue
+        
+        prev_row = symbol_df.iloc[-2]
+        curr_row = symbol_df.iloc[-1]
+        avg_price_col = 'AVG_PRICE' if 'AVG_PRICE' in symbol_df.columns else ' AVG_PRICE'
+        
+        row = {
+            'SYMBOL': csv_path.stem,
+            'DATE1_prev': prev_row['DATE1'],
+            'DATE1_today': curr_row['DATE1'],
+            'AVG_PRICE_prev': prev_row[avg_price_col],
+            'AVG_PRICE_today': curr_row[avg_price_col],
+        }
+        
+        trigger_changed = False
+        for days in [10, 25, 50, 100]:
+            row[f'EMA_{days}Days_prev'] = prev_row.get(f'EMA_{days}Days')
+            row[f'EMA_{days}Days_today'] = curr_row.get(f'EMA_{days}Days')
+            row[f'Trigger_{days}Days_prev'] = prev_row.get(f'Trigger_{days}Days')
+            row[f'Trigger_{days}Days_today'] = curr_row.get(f'Trigger_{days}Days')
+            
+            if prev_row.get(f'Trigger_{days}Days') != curr_row.get(f'Trigger_{days}Days'):
+                trigger_changed = True
+        
+        etf_data.append(row)
+        if trigger_changed:
+            trigger_change_data.append(row)
+    
+    if etf_data:
+        df = pd.DataFrame(etf_data)
+        df.to_csv(date_folder / f'etf_dashboard_{current_date}.csv', index=False)
+        print(f"  ✅ ETF dashboard: {len(etf_data)} symbols")
+    
+    if trigger_change_data:
+        df = pd.DataFrame(trigger_change_data)
+        df.to_csv(trigger_changes_folder / f'ETF_Trigger_Changes_{current_date}.csv', index=False)
+        print(f"  ✅ ETF trigger changes: {len(trigger_change_data)} symbols")
+    
+    print(f"✅ ETF dashboard saved to '{etf_folder}'")
+
+
+# ============================================================
+# STEP 8: ALL MARKET SUMMARY
+# ============================================================
+
+def create_all_market_summary():
+    """Create All Market summary from combined data."""
+    print(f"\n" + "="*60)
+    print("Creating All Market Summary")
+    print("="*60)
+    
+    combined_folder = CONFIG['combined_data_folder']
+    all_market_folder = CONFIG['all_market_folder']
+    all_market_processed_folder = CONFIG['all_market_processed_folder']
+    all_market_folder.mkdir(parents=True, exist_ok=True)
+    all_market_processed_folder.mkdir(parents=True, exist_ok=True)
+    
+    current_date = datetime.now().strftime('%Y-%m-%d')
+    
+    # Combine all data
+    all_files = list(combined_folder.glob('*.csv'))
+    if not all_files:
+        print("❌ No data in Combined Data folder")
+        return
+    
+    combined_df = pd.concat([pd.read_csv(f) for f in all_files], ignore_index=True)
+    combined_df = combined_df.sort_values(by=['DATE1', 'SYMBOL'])
+    
+    # Remove DELIV_PER if exists
+    if 'DELIV_PER' in combined_df.columns:
+        combined_df = combined_df.drop(columns=['DELIV_PER'])
+    
+    # Calculate weighted average price
+    combined_df['PRICE_VOLUME'] = pd.to_numeric(combined_df['AVG_PRICE'], errors='coerce') * pd.to_numeric(combined_df['TTL_TRD_QNTY'], errors='coerce')
+    
+    # Aggregate by DATE1
+    agg_dict = {col: 'sum' for col in combined_df.columns if col not in ['SYMBOL', 'DATE1', 'SERIES', 'AVG_PRICE', 'PRICE_VOLUME']}
+    summary_df = combined_df.groupby('DATE1').agg(agg_dict).reset_index()
+    
+    # Calculate weighted average price
+    price_volume_sum = combined_df.groupby('DATE1')['PRICE_VOLUME'].sum()
+    ttl_trd_qnty_sum = combined_df.groupby('DATE1')['TTL_TRD_QNTY'].sum()
+    summary_df['AVG_PRICE'] = (price_volume_sum / ttl_trd_qnty_sum).values
+    summary_df['SYMBOL'] = 'ALL_MARKET'
+    summary_df['SERIES'] = 'BE/EQ'
+    
+    # Rearrange columns
+    cols = ['SYMBOL', 'SERIES', 'DATE1'] + [col for col in summary_df.columns if col not in ['SYMBOL', 'SERIES', 'DATE1']]
+    summary_df = summary_df[cols]
+    
+    # Save raw summary
+    summary_file = all_market_folder / f'All_Market_Summary_{current_date}.csv'
+    summary_df.to_csv(summary_file, index=False)
+    print(f"  ✅ Raw summary: {summary_file}")
+    
+    # Process the summary
+    processed_df = process_single_csv(summary_file)
+    processed_file = all_market_processed_folder / f'All_Market_Summary_{current_date}.csv'
+    processed_df.to_csv(processed_file, index=False)
+    print(f"  ✅ Processed summary: {processed_file}")
+    
+    print(f"✅ All Market summary completed")
+
+
+# ============================================================
+# STEP 9: CUSTOM NIFTY INDEX SUMMARIES
+# ============================================================
+
+def create_custom_nifty_summary(txt_file):
+    """Create custom NIFTY index summary from a text file."""
+    txt_path = SCRIPT_DIR / txt_file
+    if not txt_path.exists():
+        print(f"⚠️ File '{txt_file}' not found")
+        return
+    
+    with open(txt_path, 'r') as f:
+        symbols = [line.strip().upper() for line in f.readlines() if line.strip()]
+    
+    if not symbols:
+        print(f"⚠️ No symbols found in '{txt_file}'")
+        return
+    
+    index_name = txt_path.stem
+    print(f"\n  Processing {index_name} ({len(symbols)} symbols)...")
+    
+    individual_folder = CONFIG['individual_stock_folder']
+    processed_folder = CONFIG['processed_data_folder']
+    nifty_folder = CONFIG['nifty_folder']
+    current_date = datetime.now().strftime('%Y-%m-%d')
+    
+    # Create folder structure
+    index_folder = nifty_folder / index_name
+    individual_symbols_folder = index_folder / 'Individual_Symbols'
+    individual_symbols_folder.mkdir(parents=True, exist_ok=True)
+    
+    # Collect raw data and copy processed files
+    combined_raw_df = pd.DataFrame()
+    symbols_found = []
+    
+    for symbol in symbols:
+        raw_file = individual_folder / f'{symbol}.csv'
+        processed_file = processed_folder / f'{symbol}.csv'
+        
+        if raw_file.exists():
+            df_raw = pd.read_csv(raw_file)
+            combined_raw_df = pd.concat([combined_raw_df, df_raw], ignore_index=True)
+            
+            if processed_file.exists():
+                df_processed = pd.read_csv(processed_file)
+                df_processed.to_csv(individual_symbols_folder / f'{symbol}.csv', index=False)
+            
+            symbols_found.append(symbol)
+    
+    if combined_raw_df.empty:
+        print(f"  ⚠️ No data found for {index_name}")
+        return
+    
+    # Create combined summary
+    combined_raw_df = combined_raw_df.sort_values(by=['DATE1', 'SYMBOL'])
+    
+    if 'DELIV_PER' in combined_raw_df.columns:
+        combined_raw_df = combined_raw_df.drop(columns=['DELIV_PER'])
+    
+    combined_raw_df['PRICE_VOLUME'] = pd.to_numeric(combined_raw_df['AVG_PRICE'], errors='coerce') * pd.to_numeric(combined_raw_df['TTL_TRD_QNTY'], errors='coerce')
+    
+    agg_dict = {col: 'sum' for col in combined_raw_df.columns if col not in ['SYMBOL', 'DATE1', 'SERIES', 'AVG_PRICE', 'PRICE_VOLUME']}
+    summary_df = combined_raw_df.groupby('DATE1').agg(agg_dict).reset_index()
+    
+    price_volume_sum = combined_raw_df.groupby('DATE1')['PRICE_VOLUME'].sum()
+    ttl_trd_qnty_sum = combined_raw_df.groupby('DATE1')['TTL_TRD_QNTY'].sum()
+    summary_df['AVG_PRICE'] = (price_volume_sum / ttl_trd_qnty_sum).values
+    summary_df['SYMBOL'] = index_name
+    summary_df['SERIES'] = 'BE/EQ'
+    
+    # Rearrange columns
+    cols = ['SYMBOL', 'SERIES', 'DATE1', 'AVG_PRICE', 'TTL_TRD_QNTY', 'DELIV_QTY', 'DELIV_VOL']
+    cols = [c for c in cols if c in summary_df.columns]
+    cols += [c for c in summary_df.columns if c not in cols]
+    summary_df = summary_df[cols]
+    
+    # Save and process
+    raw_file = index_folder / f'{index_name}_Combined_Summary_{current_date}.csv'
+    summary_df.to_csv(raw_file, index=False)
+    
+    processed_df = process_single_csv(raw_file)
+    processed_file = index_folder / f'{index_name}_Processed_Summary_{current_date}.csv'
+    processed_df.to_csv(processed_file, index=False)
+    
+    print(f"  ✅ {index_name}: {len(symbols_found)} symbols processed")
+
+
+def create_all_nifty_summaries():
+    """Create summaries for all NIFTY index files."""
+    print(f"\n" + "="*60)
+    print("Creating NIFTY Index Summaries")
+    print("="*60)
+    
+    nifty_files = [
+        'Nifty 50.txt',
+        'Nifty small cap.txt',
+        'Nifty mid cap.txt',
+        'Nifty multi cap 50 - 25 - 25.txt'
+    ]
+    
+    for txt_file in nifty_files:
+        create_custom_nifty_summary(txt_file)
+    
+    print(f"\n✅ All NIFTY summaries completed")
+
+
+# ============================================================
+# STEP 10: HISTORICAL COMBINED DASHBOARD (BY DATE)
+# ============================================================
+
+def create_historical_combined_dashboard():
+    """Create combined dashboard files for each unique date in the processed data.
+    This generates a summary for each date showing all stock data without duplicates.
+    """
+    print(f"\n" + "="*60)
+    print("Creating Historical Combined Dashboard (By Date)")
+    print("="*60)
+    
+    processed_folder = CONFIG['processed_data_folder']
+    output_folder = CONFIG['combined_dashboard_folder']
+    output_folder.mkdir(parents=True, exist_ok=True)
+    
+    # Collect all processed data
+    csv_files = list(processed_folder.glob('*.csv'))
+    if not csv_files:
+        print("❌ No processed files found")
+        return
+    
+    print(f"  Loading {len(csv_files)} processed stock files...")
+    
+    # Combine all processed data
+    all_dfs = []
+    for csv_path in csv_files:
+        try:
+            df = pd.read_csv(csv_path)
+            df['DATE1'] = pd.to_datetime(df['DATE1'], errors='coerce')
+            all_dfs.append(df)
+        except Exception as e:
+            continue
+    
+    if not all_dfs:
+        print("❌ No valid data found")
+        return
+    
+    combined_df = pd.concat(all_dfs, ignore_index=True)
+    combined_df = combined_df.dropna(subset=['DATE1'])
+    
+    # Remove duplicates (keep latest data for each symbol-date combination)
+    combined_df = combined_df.drop_duplicates(subset=['SYMBOL', 'DATE1'], keep='last')
+    
+    # Get all unique dates sorted
+    unique_dates = sorted(combined_df['DATE1'].unique())
+    print(f"  Found {len(unique_dates)} unique dates in data")
+    
+    # Create dashboard for each date
+    dates_created = 0
+    trigger_ema_days = [10, 25, 50, 100]
+    
+    for current_date in unique_dates:
+        date_str = pd.to_datetime(current_date).strftime('%Y-%m-%d')
+        date_folder = output_folder / date_str
+        
+        # Skip if folder already exists (avoid regenerating historical data)
+        if date_folder.exists():
+            # Check if files already exist
+            trigger_file = date_folder / 'trigger_combined_dashboard.csv'
+            no_trigger_file = date_folder / 'no_trigger_combined_dashboard.csv'
+            if trigger_file.exists() and no_trigger_file.exists():
+                continue
+        
+        date_folder.mkdir(parents=True, exist_ok=True)
+        
+        # Get data for this date and the previous date
+        date_df = combined_df[combined_df['DATE1'] == current_date]
+        
+        # Find the previous date
+        date_index = list(unique_dates).index(current_date)
+        if date_index == 0:
+            # First date, no previous data to compare
+            continue
+        
+        prev_date = unique_dates[date_index - 1]
+        prev_df = combined_df[combined_df['DATE1'] == prev_date]
+        
+        # Create dashboard rows
+        trigger_rows = []
+        all_rows = []
+        
+        symbols_on_date = date_df['SYMBOL'].unique()
+        
+        for symbol in symbols_on_date:
+            curr_row = date_df[date_df['SYMBOL'] == symbol].iloc[0]
+            prev_row_data = prev_df[prev_df['SYMBOL'] == symbol]
+            
+            if prev_row_data.empty:
+                continue
+            
+            prev_row = prev_row_data.iloc[0]
+            
+            # Get AVG_PRICE column
+            avg_price_col = 'AVG_PRICE' if 'AVG_PRICE' in date_df.columns else ' AVG_PRICE'
+            if avg_price_col not in date_df.columns:
+                continue
+            
+            # Build row data
+            row = {
+                'SYMBOL': symbol,
+                'SERIES': curr_row.get('SERIES', ''),
+                'DATE1_prev': prev_row['DATE1'],
+                'DATE1_today': curr_row['DATE1'],
+                'AVG_PRICE_prev': prev_row.get(avg_price_col),
+                'AVG_PRICE_today': curr_row.get(avg_price_col),
+            }
+            
+            # Check for trigger changes
+            trigger_changed = False
+            for days in trigger_ema_days:
+                row[f'EMA_{days}Days_prev'] = prev_row.get(f'EMA_{days}Days')
+                row[f'EMA_{days}Days_today'] = curr_row.get(f'EMA_{days}Days')
+                row[f'Trigger_{days}Days_prev'] = prev_row.get(f'Trigger_{days}Days')
+                row[f'Trigger_{days}Days_today'] = curr_row.get(f'Trigger_{days}Days')
+                
+                prev_trigger = prev_row.get(f'Trigger_{days}Days')
+                curr_trigger = curr_row.get(f'Trigger_{days}Days')
+                if pd.notna(prev_trigger) and pd.notna(curr_trigger) and prev_trigger != curr_trigger:
+                    trigger_changed = True
+            
+            all_rows.append(row)
+            if trigger_changed:
+                trigger_rows.append(row)
+        
+        # Save files for this date
+        if all_rows:
+            # Save all symbols dashboard
+            all_df = pd.DataFrame(all_rows)
+            all_df.to_csv(date_folder / 'no_trigger_combined_dashboard.csv', index=False)
+            
+            # Save trigger-only dashboard
+            trigger_df = pd.DataFrame(trigger_rows) if trigger_rows else pd.DataFrame()
+            trigger_df.to_csv(date_folder / 'trigger_combined_dashboard.csv', index=False)
+            
+            dates_created += 1
+    
+    print(f"✅ Created/updated dashboards for {dates_created} dates")
+    print(f"✅ Historical combined dashboard saved to '{output_folder}'")
+
+
+# ============================================================
+# STEP 11: TOP 5 DELIVERY QUANTITY DASHBOARD
+# ============================================================
+
+def create_delivery_quantity_dashboard():
+    """Create Delivery Quantity Dashboard for EVERY date - stocks where that date's delivery qty is in top 5 of past 100 days."""
+    print(f"\n" + "="*60)
+    print("Creating Top 5 Delivery Quantity Dashboard (All Dates)")
+    print("="*60)
+    
+    processed_folder = CONFIG['processed_data_folder']
+    output_folder = CONFIG['delivery_volume_folder']
+    output_folder.mkdir(parents=True, exist_ok=True)
+    
+    # First, collect all stock data into memory
+    all_stocks = {}
+    for csv_path in processed_folder.glob('*.csv'):
+        try:
+            df = pd.read_csv(csv_path)
+            if len(df) < 100 or 'DELIV_QTY' not in df.columns or 'DATE1' not in df.columns:
+                continue
+            df['DELIV_QTY'] = pd.to_numeric(df['DELIV_QTY'], errors='coerce')
+            all_stocks[csv_path.stem] = df
+        except Exception:
+            continue
+    
+    print(f"  Loaded {len(all_stocks)} stocks with 100+ days of data")
+    
+    # Collect all unique dates across all stocks (only dates where stock has 100+ rows up to that point)
+    all_dates = set()
+    for symbol, df in all_stocks.items():
+        if len(df) >= 100:
+            dates = df['DATE1'].iloc[99:].tolist()  # from row 100 onwards
+            all_dates.update(dates)
+    
+    all_dates = sorted(all_dates)
+    print(f"  Processing {len(all_dates)} dates...")
+    
+    # Check which dates already have files
+    existing_files = {f.stem.replace('Top_5_Delivery_Qty_', '') for f in output_folder.glob('Top_5_Delivery_Qty_*.csv')}
+    new_dates = [d for d in all_dates if d not in existing_files]
+    
+    if not new_dates:
+        print(f"  ✅ All {len(all_dates)} dates already have dashboard files")
+        return
+    
+    print(f"  Generating dashboards for {len(new_dates)} new dates (skipping {len(all_dates) - len(new_dates)} existing)...")
+    
+    dates_created = 0
+    for date_str in new_dates:
+        date_delivery_data = []
+        
+        for symbol, df in all_stocks.items():
+            try:
+                # Find the index of this date in the stock's data
+                date_indices = df.index[df['DATE1'] == date_str].tolist()
+                if not date_indices:
+                    continue
+                
+                date_idx = date_indices[-1]  # use last occurrence
+                row_position = df.index.get_loc(date_idx)
+                
+                # Need at least 100 rows up to and including this date
+                if row_position < 99:
+                    continue
+                
+                # Get 100-day window ending on this date (inclusive)
+                start_pos = row_position - 99
+                window = df.iloc[start_pos:row_position + 1]
+                
+                current_row = window.iloc[-1]
+                current_deliv_qty = current_row['DELIV_QTY']
+                
+                if pd.isna(current_deliv_qty) or current_deliv_qty <= 0:
+                    continue
+                
+                # Get all delivery quantities in the window and find top 5
+                window_deliv_qty = window['DELIV_QTY'].dropna()
+                if len(window_deliv_qty) < 5:
+                    continue
+                
+                top_5_values = window_deliv_qty.nlargest(5).values
+                
+                # Check if this date's quantity is in top 5
+                if current_deliv_qty >= min(top_5_values):
+                    rank = int(sum(current_deliv_qty <= v for v in top_5_values)) + 1
+                    if rank > 5:
+                        continue
+                    
+                    avg_deliv_qty = window_deliv_qty.mean()
+                    ratio_vs_avg = round(current_deliv_qty / avg_deliv_qty, 2) if avg_deliv_qty > 0 else 0
+                    
+                    date_delivery_data.append({
+                        'SYMBOL': symbol,
+                        'DATE': date_str,
+                        'DELIV_QTY': current_deliv_qty,
+                        'AVG_DELIV_QTY_100D': round(avg_deliv_qty, 0),
+                        'RATIO_VS_AVG': ratio_vs_avg,
+                        'AVG_PRICE': current_row.get('AVG_PRICE', 0),
+                        'RANK': rank,
+                        'Trigger_10Days': current_row.get('Trigger_10Days', 'N/A'),
+                        'Trigger_25Days': current_row.get('Trigger_25Days', 'N/A'),
+                        'Trigger_50Days': current_row.get('Trigger_50Days', 'N/A'),
+                        'Trigger_100Days': current_row.get('Trigger_100Days', 'N/A'),
+                    })
+            except Exception:
+                continue
+        
+        if date_delivery_data:
+            result_df = pd.DataFrame(date_delivery_data)
+            result_df = result_df.sort_values('RANK', ascending=True)
+            result_df.to_csv(output_folder / f'Top_5_Delivery_Qty_{date_str}.csv', index=False)
+            dates_created += 1
+    
+    print(f"  ✅ Created dashboards for {dates_created} new dates")
+    print(f"✅ Top 5 Delivery Quantity dashboard complete (total: {len(existing_files) + dates_created} dates)")
+
+
+# ============================================================
+# INTERACTIVE WISHLIST MANAGEMENT
+# ============================================================
+
+def manage_wishlist_interactive():
+    """Interactive wishlist management."""
+    print("\n" + "="*60)
+    print("WISHLIST MANAGEMENT")
+    print("="*60)
+    
+    all_symbols = get_all_available_symbols()
+    current_symbols = load_wishlist()
+    
+    while True:
+        print(f"\nCurrent wishlist ({len(current_symbols)} symbols):")
+        if current_symbols:
+            print(", ".join(current_symbols[:20]) + ("..." if len(current_symbols) > 20 else ""))
+        else:
+            print("(empty)")
+        
+        print("\nOptions:")
+        print("1. Add symbols")
+        print("2. Remove symbols")
+        print("3. Replace all")
+        print("4. Clear all")
+        print("5. View all")
+        print("6. Done")
+        
+        choice = input("\nChoice (1-6): ").strip()
+        
+        if choice == '1':
+            new_input = input("Enter symbols to add (comma-separated): ").strip()
+            if new_input:
+                new_symbols = [s.strip().upper() for s in new_input.split(',') if s.strip()]
+                added = []
+                for s in new_symbols:
+                    if s in all_symbols and s not in current_symbols:
+                        current_symbols.append(s)
+                        added.append(s)
+                    elif s not in all_symbols:
+                        print(f"  ⚠️ '{s}' not found")
+                if added:
+                    save_wishlist(current_symbols)
+                    print(f"  ✅ Added: {', '.join(added)}")
+        
+        elif choice == '2':
+            remove_input = input("Enter symbols to remove (comma-separated): ").strip()
+            if remove_input:
+                to_remove = [s.strip().upper() for s in remove_input.split(',')]
+                removed = [s for s in to_remove if s in current_symbols]
+                current_symbols = [s for s in current_symbols if s not in to_remove]
+                if removed:
+                    save_wishlist(current_symbols)
+                    print(f"  ✅ Removed: {', '.join(removed)}")
+        
+        elif choice == '3':
+            new_input = input("Enter new wishlist (comma-separated): ").strip()
+            if new_input:
+                current_symbols = [s.strip().upper() for s in new_input.split(',') if s.strip().upper() in all_symbols]
+                save_wishlist(current_symbols)
+                print(f"  ✅ Wishlist replaced with {len(current_symbols)} symbols")
+        
+        elif choice == '4':
+            if input("Clear all? (yes/no): ").lower() == 'yes':
+                current_symbols = []
+                save_wishlist(current_symbols)
+                print("  ✅ Wishlist cleared")
+        
+        elif choice == '5':
+            if current_symbols:
+                for i, s in enumerate(current_symbols, 1):
+                    print(f"  {i}. {s}")
+        
+        elif choice == '6':
+            break
+    
+    return current_symbols
+
+
+# ============================================================
+# MAIN PIPELINE
+# ============================================================
+
+def run_full_pipeline(interactive_wishlist=False):
+    """Run the complete data processing pipeline."""
+    print("\n" + "="*60)
+    print("STOCK MARKET DATA PROCESSING PIPELINE v2.0")
+    print("="*60)
+    print(f"Working directory: {SCRIPT_DIR}")
+    print(f"Date: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+    
+    # Ensure all directories exist
+    ensure_directories()
+    
+    # Step 1: Combine raw CSV files
+    combined_df = combine_raw_files()
+    if combined_df is not None:
+        save_combined_data(combined_df)
+        
+        # Step 2: Create individual stock files
+        create_individual_stock_files(combined_df)
+    
+    # Step 3: Process all stocks with EMA and triggers
+    process_all_stocks()
+    
+    # Step 4: Create trigger dashboard
+    create_trigger_dashboard()
+    
+    # Step 5: Create combined dashboards
+    create_combined_dashboard(trigger_only=True)
+    create_combined_dashboard(trigger_only=False)
+    
+    # Step 5b: Create historical combined dashboards (for each date)
+    create_historical_combined_dashboard()
+    
+    # Step 6: Wishlist dashboard
+    if interactive_wishlist:
+        manage_wishlist_interactive()
+    create_wishlist_dashboard()
+    
+    # Step 7: ETF dashboard
+    create_etf_dashboard()
+    
+    # Step 8: All Market summary
+    create_all_market_summary()
+    
+    # Step 9: NIFTY index summaries
+    create_all_nifty_summaries()
+    
+    # Step 10: Delivery Quantity dashboard
+    create_delivery_quantity_dashboard()
+    
+    print("\n" + "="*60)
+    print("✅ PIPELINE COMPLETED SUCCESSFULLY!")
+    print("="*60)
+
+
+# ============================================================
+# ENTRY POINT
+# ============================================================
+
+if __name__ == '__main__':
+    import sys
+    
+    # Check for command line arguments
+    interactive = '--interactive' in sys.argv or '-i' in sys.argv
+    
+    run_full_pipeline(interactive_wishlist=interactive)

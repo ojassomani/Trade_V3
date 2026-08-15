@@ -1,0 +1,2 @@
+SYMBOL,SERIES,DATE1_prev,DATE1_today,AVG_PRICE_prev,AVG_PRICE_today,EMA_10Days_prev,EMA_10Days_today,Trigger_10Days_prev,Trigger_10Days_today,EMA_25Days_prev,EMA_25Days_today,Trigger_25Days_prev,Trigger_25Days_today,EMA_50Days_prev,EMA_50Days_today,Trigger_50Days_prev,Trigger_50Days_today,EMA_100Days_prev,EMA_100Days_today,Trigger_100Days_prev,Trigger_100Days_today
+CHENNPETRO,EQ,2024-03-21 00:00:00,2024-03-22 00:00:00,871.83,878.41,881.8602121226505,876.575824459783,sell,buy,904.2971032989084,904.7094599210956,sell,sell,866.6426617814403,867.4238713300679,buy,buy,,,,

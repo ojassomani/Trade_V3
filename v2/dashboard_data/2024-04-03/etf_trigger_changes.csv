@@ -1,0 +1,2 @@
+SYMBOL,SERIES,DATE1_prev,DATE1_today,AVG_PRICE_prev,AVG_PRICE_today,EMA_10Days_prev,EMA_10Days_today,Trigger_10Days_prev,Trigger_10Days_today,EMA_25Days_prev,EMA_25Days_today,Trigger_25Days_prev,Trigger_25Days_today,EMA_50Days_prev,EMA_50Days_today,Trigger_50Days_prev,Trigger_50Days_today,EMA_100Days_prev,EMA_100Days_today,Trigger_100Days_prev,Trigger_100Days_today
+BSLSENETFG,EQ,2024-04-02 00:00:00,2024-04-03 00:00:00,72.56,72.4,72.27454135264826,72.19939890135338,buy,buy,72.76613313370018,72.84627091331139,sell,sell,72.47641185253046,72.4904419370917,buy,sell,,,,

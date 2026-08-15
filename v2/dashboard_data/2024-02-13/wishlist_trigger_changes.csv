@@ -1,0 +1,3 @@
+SYMBOL,SERIES,DATE1_prev,DATE1_today,AVG_PRICE_prev,AVG_PRICE_today,EMA_10Days_prev,EMA_10Days_today,Trigger_10Days_prev,Trigger_10Days_today,EMA_25Days_prev,EMA_25Days_today,Trigger_25Days_prev,Trigger_25Days_today,EMA_50Days_prev,EMA_50Days_today,Trigger_50Days_prev,Trigger_50Days_today,EMA_100Days_prev,EMA_100Days_today,Trigger_100Days_prev,Trigger_100Days_today
+RAIN,EQ,2024-02-12 00:00:00,2024-02-13 00:00:00,177.02,169.5,177.76199976018157,179.11705800745028,sell,sell,170.63686312706912,170.95573948523935,buy,sell,,,,,,,,
+CASTROLIND,EQ,2024-02-12 00:00:00,2024-02-13 00:00:00,198.66,190.13,192.68656015553017,193.90852499559765,buy,sell,188.887394885184,189.00646050244268,buy,buy,,,,,,,,
